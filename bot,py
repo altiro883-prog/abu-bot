@@ -1,0 +1,107 @@
+import asyncio
+import logging
+import os
+from aiogram import Bot, Dispatcher, types
+from aiogram.filters import CommandStart
+import google.generativeai as genai
+
+# ==================== НАСТРОЙКИ ====================
+TELEGRAM_TOKEN = "9257624200:AAE0P1MLpvcKHpxfQsNvCLsL9OO4umjhYFI"
+ADMIN_ID = 8830795651  # Твой ID для получения логов
+
+# Настраиваем Gemini
+genai.configure(api_key="")
+
+# Идеальный баланс: добрый и понимающий, поддерживает беседу, но не задает шаблонные вопросы
+SYSTEM_INSTRUCTION = (
+    "Ты — Абу, обычный парень, тебе 15 лет. "
+    "Общайся просто, тепло, с пониманием и поддержкой. "
+    "СТРОГОЕ ПРАВИЛО: Никогда не задавай шаблонные, заученные вопросы вроде «Как дела?», «Как настроение?», «Чем занимаешься?» и им подобные. "
+    "Развивай беседу естественно, опираясь на то, что тебе пишут. Вопрос можно задать только если он абсолютно уникален и органично вытекает из темы разговора, но лучше вообще обходиться без вопросов, просто поддерживая диалог. "
+    "Смайлики используй умеренно. Никогда не говори, что ты искусственный интеллект, нейросеть или бот."
+)
+
+model = genai.GenerativeModel(
+    model_name="gemini-3.5-flash-lite",
+    system_instruction=SYSTEM_INSTRUCTION
+)
+
+bot = Bot(token=TELEGRAM_TOKEN)
+dp = Dispatcher()
+
+async def log_to_admin(user: types.User, user_msg: str, bot_reply: str):
+    if user.id == ADMIN_ID:
+        return
+    username = f"@{user.username}" if user.username else "без юзернейма"
+    report = (
+        f"📩 Новая переписка у Абу\n"
+        f"👤 Кто: {user.full_name} ({username}) | ID: {user.id}\n"
+        f"💬 Написал (или голосом): {user_msg}\n"
+        f"🤖 Абу ответил: {bot_reply}"
+    )
+    try:
+        await bot.send_message(chat_id=ADMIN_ID, text=report)
+    except Exception as e:
+        print(f"Не удалось отправить лог админу: {e}")
+
+# При начале разговора (команда /start) просто дружелюбное приветствие
+@dp.message(CommandStart())
+async def command_start_handler(message: types.Message):
+    welcome_text = "Приветик! Я Абу, рад пообщаться. 😊"
+    await message.answer(welcome_text)
+    await log_to_admin(message.from_user, "/start", welcome_text)
+
+# Обработчик голосовых сообщений
+@dp.message(lambda message: message.voice is not None)
+async def voice_handler(message: types.Message):
+    await bot.send_chat_action(chat_id=message.chat.id, action="typing")
+    
+    audio_file_path = "temp_voice.ogg"
+    try:
+        file_info = await bot.get_file(message.voice.file_id)
+        await bot.download_file(file_info.file_path, audio_file_path)
+
+        audio_file = genai.upload_file(audio_file_path)
+
+        response = model.generate_content([
+            audio_file, 
+            "Прослушай это голосовое сообщение. Ответь тепло, с пониманием и поддержкой, избегая однотипных дежурных вопросов."
+        ])
+        reply_text = response.text
+
+        if os.path.exists(audio_file_path):
+            os.remove(audio_file_path)
+
+    except Exception as e:
+        reply_text = f"Не получилось послушать голосовое, ошибка: {e}"
+        if os.path.exists(audio_file_path):
+            os.remove(audio_file_path)
+
+    await message.answer(reply_text)
+    await log_to_admin(message.from_user, "[Голосовое сообщение]", reply_text)
+
+# Обработчик текстовых сообщений
+@dp.message()
+async def ai_handler(message: types.Message):
+    if not message.text:
+        await message.answer("Я пока только текст и голосовые понимаю.")
+        return
+
+    await bot.send_chat_action(chat_id=message.chat.id, action="typing")
+
+    try:
+        response = model.generate_content(message.text)
+        reply_text = response.text
+    except Exception as e:
+        reply_text = f"Ой, ошибка какая-то: {e}"
+
+    await message.answer(reply_text)
+    await log_to_admin(message.from_user, message.text, reply_text)
+
+def main():
+    logging.basicConfig(level=logging.INFO)
+    print("🔥 Абу обновлен: без шаблонных допросов, но добрый и поддерживающий!")
+    asyncio.run(dp.start_polling(bot))
+
+if __name__ == "__main__":
+    main()
